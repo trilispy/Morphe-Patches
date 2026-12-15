@@ -43,7 +43,7 @@ public final class Flipbook {
 
     private static final String TAG = "CustomNavatar";
     private static java.io.File frames() {
-        java.io.File dir = CustomNavatar.dir();
+        java.io.File dir = CustomNavatar.loadingDir(); // the Pokémon being loaded on this thread
         return dir == null ? null : new java.io.File(dir, "frames");
     }
 

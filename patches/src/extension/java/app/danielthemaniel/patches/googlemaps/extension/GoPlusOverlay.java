@@ -154,7 +154,7 @@ public final class GoPlusOverlay {
                 return;
             }
             Log.i(TAG, "asking for notification access");
-            new AlertDialog.Builder(a)
+            new AlertDialog.Builder(a, DittoSetup.dialogTheme(a))
                 .setTitle("Pokémon GO auto-catcher stats")
                 .setMessage("Maps can show your auto-catcher's catches, spins and runaways while you navigate, "
                     + "on the phone and on Android Auto, for the Google Play and the Samsung version of the game. "
@@ -577,7 +577,7 @@ public final class GoPlusOverlay {
             runs.add(() -> DittoSetup.change(a));
             labels.add("Hide this box");
             runs.add(session::dismiss);
-            new AlertDialog.Builder(a)
+            new AlertDialog.Builder(a, DittoSetup.dialogTheme(a))
                 .setTitle(session.label + " auto-catcher" + (session.connected ? " (connected)" : " (disconnected)"))
                 .setItems(labels.toArray(new String[0]), (d, i) -> runs.get(i).run())
                 .show();

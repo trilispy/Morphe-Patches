@@ -88,6 +88,13 @@ public final class DittoSetup {
         }
     }
 
+    /** A dialog theme that matches the phone's light/dark setting, so text is always readable on its background. */
+    static int dialogTheme(Context c) {
+        boolean dark = (c.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return dark ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+    }
+
     /** Manage the navigation Pokémon: add one (up to {@link CustomNavatar#MAX}) or remove one. */
     public static void change(Activity activity) {
         try {
@@ -104,7 +111,7 @@ public final class DittoSetup {
                 labels.add("Remove " + name);
                 runs.add(() -> remove(activity, slug, name));
             }
-            new android.app.AlertDialog.Builder(activity)
+            new android.app.AlertDialog.Builder(activity, dialogTheme(activity))
                 .setTitle("Navigation Pokémon")
                 .setItems(labels.toArray(new String[0]), (d, i) -> runs.get(i).run())
                 .setNegativeButton("Cancel", null)
@@ -117,7 +124,7 @@ public final class DittoSetup {
     private static void remove(Activity activity, String slug, String name) {
         try {
             CustomNavatar.remove(activity.getApplicationContext(), slug);
-            new android.app.AlertDialog.Builder(activity)
+            new android.app.AlertDialog.Builder(activity, dialogTheme(activity))
                 .setTitle(name + " removed")
                 .setMessage("Maps reads its vehicle list when it starts, so restart Maps to update it.")
                 .setPositiveButton("Restart Maps", (d, w) -> restart(activity))
@@ -193,6 +200,9 @@ public final class DittoSetup {
         close.setText("Not now");
         Button ditto = new Button(c, null, android.R.attr.borderlessButtonStyle);
         ditto.setText("Ditto");
+        int accent = dark ? 0xff8ab4f8 : 0xff1a73e8; // the theme's own button colour can be near-invisible on this background
+        close.setTextColor(accent);
+        ditto.setTextColor(accent);
         bar.addView(ditto);
         bar.addView(close);
 

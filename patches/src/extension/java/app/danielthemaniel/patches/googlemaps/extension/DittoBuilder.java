@@ -78,8 +78,8 @@ public final class DittoBuilder {
                     daes.put(base, readAll(zip));
                     String[] parts = name.split("/");
                     folders.put(base, parts.length > 1 ? parts[0] : "");
-                } else if (base.endsWith(".png") && lower.contains("textures/")) {
-                    pngs.put(base, readAll(zip));
+                } else if (base.endsWith(".png") || base.endsWith(".jpg") || base.endsWith(".jpeg")) {
+                    pngs.put(base, readAll(zip)); // any folder: other archives don't use "Textures/"
                 }
             }
         }
@@ -102,7 +102,7 @@ public final class DittoBuilder {
         display = display.trim().replace('\n', ' ');
 
         Model model = parse(daes.get(daeName), ditto);
-        byte[] atlas = atlas(images, model.materials, stem, pngs, ditto);
+        byte[] atlas = atlas(images, model.materials, stem, pngs, ditto, model.textures);
         byte[] tiny = tinyTexture(images, atlas);
 
         if (!out.isDirectory() && !out.mkdirs()) throw new IOException("mkdirs " + out);
@@ -177,6 +177,7 @@ public final class DittoBuilder {
         double scale;      // normalisation
         double zMin;
         List<String> materials; // atlas cells, in order: row by row, from the top left
+        Map<String, String> textures = new HashMap<>(); // material -> texture file, as the model itself links them
         int hips = -1;     // the joint that takes the clips' "Waist" channels
 
         int vertexCount() {
@@ -505,6 +506,7 @@ public final class DittoBuilder {
         m.scale = TARGET_HEIGHT / (zMax - zMin);
         m.zMin = zMin;
         m.materials = materials;
+        m.textures = textureMap(doc.getDocumentElement());
         // The joint the clips call "Waist": that bone if the rig has it, else the first bone under the root.
         Integer waist = index.get("Waist");
         if (waist != null) {
@@ -693,13 +695,13 @@ public final class DittoBuilder {
      * Ditto's pale X/Y texture is recoloured purple (hue 0.79, stronger saturation); others keep their colours.
      */
     private static byte[] atlas(Images images, List<String> materials, String stem, Map<String, byte[]> pngs,
-                                boolean ditto) throws IOException {
+                                boolean ditto, Map<String, String> linked) throws IOException {
         int size = 512, grid = materials.size() <= 4 ? 2 : 4, cell = size / grid;
         int[] out = new int[size * size];
         java.util.Arrays.fill(out, 0xff000000);
         int found = 0;
         for (int p = 0; p < materials.size(); p++) {
-            byte[] png = texture(pngs, stem, materials.get(p));
+            byte[] png = texture(pngs, stem, materials.get(p), linked);
             if (png == null) continue; // this part stays black
             found++;
             int ox = (p % grid) * cell, oy = (p / grid) * cell;
@@ -713,23 +715,120 @@ public final class DittoBuilder {
                 }
             }
         }
-        if (found == 0) throw new IOException("archive has no textures for " + materials);
+        if (found == 0) {
+            List<String> names = new ArrayList<>(pngs.keySet());
+            java.util.Collections.sort(names);
+            throw new IOException("archive has no textures for " + materials + "; it has "
+                + (names.size() > 12 ? names.subList(0, 12) + "…" : names.toString())
+                + "; the model links " + new java.util.TreeSet<>(linked.values()));
+        }
         return images.encodePng(out, size, size);
     }
 
-    /** A material's texture: "<model>_<material>.png", else any texture named for the material. */
-    private static byte[] texture(Map<String, byte[]> pngs, String stem, String material) {
+    /** A material's texture: the one the model links it to, else "<model>_<material>.png", else a name match. */
+    private static byte[] texture(Map<String, byte[]> pngs, String stem, String material, Map<String, String> linked) {
         String m = material.toLowerCase(Locale.ROOT);
+        String file = linked.get(m);
+        if (file != null) {
+            byte[] b = byFile(pngs, file);
+            if (b != null) return b;
+        }
         byte[] exact = pngs.get(stem + "_" + m + ".png");
         if (exact != null) return exact;
-        for (Map.Entry<String, byte[]> e : pngs.entrySet()) {
-            String base = e.getKey().substring(0, e.getKey().length() - 4);
-            String suffix = base.substring(base.lastIndexOf('_') + 1);
-            if (base.equals(m) || base.endsWith("_" + m) || (!suffix.isEmpty() && m.endsWith(suffix))) {
-                if (base.startsWith(stem) || !base.matches("pm\\d+_\\d+.*")) return e.getValue();
+        // Names like "bodyb_mat-material": drop the decoration and look for a texture with that name in it.
+        String key = m.replaceAll("[-_]?material$", "").replaceAll("[-_]?mat$", "");
+        if (key.length() >= 3) {
+            byte[] best = null;
+            for (Map.Entry<String, byte[]> e : pngs.entrySet()) {
+                String base = stripExt(e.getKey());
+                if (base.equals(key) || base.endsWith("_" + key) || base.endsWith(key)) {
+                    if (base.startsWith(stem)) return e.getValue();
+                    if (best == null) best = e.getValue();
+                }
             }
+            if (best != null) return best;
         }
         return null;
+    }
+
+    private static String stripExt(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    /** A texture by file name, whatever its extension (the model may name a .tga that shipped as .png). */
+    private static byte[] byFile(Map<String, byte[]> pngs, String file) {
+        byte[] exact = pngs.get(file);
+        if (exact != null) return exact;
+        String want = stripExt(file);
+        for (Map.Entry<String, byte[]> e : pngs.entrySet()) if (stripExt(e.getKey()).equals(want)) return e.getValue();
+        return null;
+    }
+
+    /**
+     * material (id, name and the symbol meshes use) -> texture file name, following the model's own links:
+     * material -> effect -> sampler/surface -> image -> file. Lower case, folders dropped.
+     */
+    private static Map<String, String> textureMap(Element root) {
+        Map<String, String> imageFile = new HashMap<>();
+        for (Element im : elements(root, "image")) {
+            Element from = first(im, "init_from");
+            if (from == null) continue;
+            String file = baseName(from.getTextContent());
+            imageFile.put(im.getAttribute("id"), file);
+            if (!im.getAttribute("name").isEmpty()) imageFile.put(im.getAttribute("name"), file);
+        }
+        Map<String, String> effectFile = new HashMap<>();
+        for (Element ef : elements(root, "effect")) {
+            Map<String, String> surface = new HashMap<>(), sampler = new HashMap<>();
+            for (Element np : elements(ef, "newparam")) {
+                Element su = first(np, "surface");
+                if (su != null) {
+                    Element f = first(su, "init_from");
+                    if (f != null) surface.put(np.getAttribute("sid"), f.getTextContent().trim());
+                }
+                Element sa = first(np, "sampler2D");
+                if (sa != null) {
+                    Element src = first(sa, "source");
+                    if (src != null) sampler.put(np.getAttribute("sid"), src.getTextContent().trim());
+                }
+            }
+            Element diffuse = first(ef, "diffuse");
+            Element tex = diffuse == null ? null : first(diffuse, "texture");
+            if (tex == null) tex = first(ef, "texture");
+            String file = null;
+            if (tex != null) {
+                String ref = tex.getAttribute("texture");
+                String surf = sampler.containsKey(ref) ? sampler.get(ref) : ref;
+                String img = surface.containsKey(surf) ? surface.get(surf) : surf;
+                file = imageFile.get(img);
+            }
+            if (file == null && !surface.isEmpty()) file = imageFile.get(surface.values().iterator().next());
+            if (file != null) effectFile.put(ef.getAttribute("id"), file);
+        }
+        Map<String, String> out = new HashMap<>();
+        for (Element mat : elements(root, "material")) {
+            Element inst = first(mat, "instance_effect");
+            if (inst == null) continue;
+            String url = inst.getAttribute("url");
+            if (url.startsWith("#")) url = url.substring(1);
+            String file = effectFile.get(url);
+            if (file == null) continue;
+            out.put(mat.getAttribute("id").toLowerCase(Locale.ROOT), file);
+            if (!mat.getAttribute("name").isEmpty()) out.put(mat.getAttribute("name").toLowerCase(Locale.ROOT), file);
+        }
+        for (Element im : elements(root, "instance_material")) {
+            String target = im.getAttribute("target");
+            if (target.startsWith("#")) target = target.substring(1);
+            String file = out.get(target.toLowerCase(Locale.ROOT));
+            if (file != null) out.put(im.getAttribute("symbol").toLowerCase(Locale.ROOT), file);
+        }
+        return out;
+    }
+
+    private static String baseName(String path) {
+        String p = path.trim().replace('\\', '/');
+        return p.substring(p.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
     }
 
     private static int recolour(int argb) {
