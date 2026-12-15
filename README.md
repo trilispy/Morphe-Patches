@@ -53,7 +53,6 @@ Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Des
 
   
 
-
 ## 🩹 Patches list
 
 <!-- PATCHES_START -->
