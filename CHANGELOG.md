@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/trilispy/Morphe-Patches/compare/v1.0.0...v1.1.0) (2026-12-15)
+
+### ✨ New Features
+
+* dual go plus overlay and gen 1-6 pokemon picker ([bf1f0e7](https://github.com/trilispy/Morphe-Patches/commit/bf1f0e7135abf6e8914c3d1f67e87db15a550174))
+
 ## 1.0.0 (2026-12-15)
 
 ### 🐛 Bug Fixes
