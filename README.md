@@ -56,7 +56,7 @@ Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Des
 ## 🩹 Patches list
 
 <!-- PATCHES_START -->
-> **[v1.1.0](https://github.com/trilispy/Morphe-Patches/releases/tag/v1.1.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;39 patches total
+> **[v1.1.1](https://github.com/trilispy/Morphe-Patches/releases/tag/v1.1.1)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;39 patches total
 <details>
 <summary>📦 Campfire&nbsp;&nbsp;•&nbsp;&nbsp;7 patches</summary>
 <br>
@@ -200,7 +200,6 @@ Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Des
 | [Navigation vehicle in all travel modes](#navigation-vehicle-in-all-travel-modes) | Shows the 3D vehicle you picked for driving (or your custom one) while navigating on foot, by bike, two-wheeler, taxi or transit too, instead of the plain arrow. |  |
 | [Pokémon GO auto-catcher stats](#pok-mon-go-auto-catcher-stats) | Shows your Pokémon GO auto-catcher's catches, spins and runaways in a small box like the speedometer, with a connection dot, on the phone and on Android Auto. Needs notification access, which Maps asks for on first launch. |  |
 | [Show all map icons while navigating](#show-all-map-icons-while-navigating) | Keeps place icons (restaurants, shops, gas stations) and your pins (Home, Work, saved places, Find Hub people) on the map during navigation, on the phone and in Android Auto. |  |
-
 
 </details>
 

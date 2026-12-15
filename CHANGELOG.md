@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/trilispy/Morphe-Patches/compare/v1.1.0...v1.1.1) (2026-12-15)
+
+### 🐛 Bug Fixes
+
+* for bug fixes ([4ccd8a5](https://github.com/trilispy/Morphe-Patches/commit/4ccd8a5220331b0c5f8306aa1286cd135c4ae611))
+
 ## [1.1.0](https://github.com/trilispy/Morphe-Patches/compare/v1.0.0...v1.1.0) (2026-12-15)
 
 ### ✨ New Features

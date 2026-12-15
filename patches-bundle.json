@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-15T07:49:35",
-  "description": "## [1.1.0](https://github.com/trilispy/Morphe-Patches/compare/v1.0.0...v1.1.0) (2026-12-15)\n\n### ✨ New Features\n\n* dual go plus overlay and gen 1-6 pokemon picker ([bf1f0e7](https://github.com/trilispy/Morphe-Patches/commit/bf1f0e7135abf6e8914c3d1f67e87db15a550174))",
-  "download_url": "https://github.com/trilispy/Morphe-Patches/releases/download/v1.1.0/patches-1.1.0.mpp",
+  "created_at": "2026-12-15T16:16:54",
+  "description": "## [1.1.1](https://github.com/trilispy/Morphe-Patches/compare/v1.1.0...v1.1.1) (2026-12-15)\n\n### 🐛 Bug Fixes\n\n* for bug fixes ([4ccd8a5](https://github.com/trilispy/Morphe-Patches/commit/4ccd8a5220331b0c5f8306aa1286cd135c4ae611))",
+  "download_url": "https://github.com/trilispy/Morphe-Patches/releases/download/v1.1.1/patches-1.1.1.mpp",
   "signature_download_url": "",
-  "version": "1.1.0"
+  "version": "1.1.1"
 }
