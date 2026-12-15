@@ -30,13 +30,14 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * First-run setup for the Ditto navigation vehicle.
+ * First-run setup for the navigation vehicle: Ditto, or any Pokémon from X/Y.
  *
- * The Ditto model isn't shipped with the patch. When Maps' main activity resumes and Ditto isn't built yet,
- * this shows a full-screen in-app browser on the model's page at The Models Resource. The user taps the
- * page's download button (and passes the site's bot check themselves if it shows one); the download is
- * caught with the browser's own cookies and user agent, then handed to DittoBuilder, and the result is
- * saved in Maps' private storage. "Not now" skips setup until Maps is started again.
+ * No model is shipped with the patch. When Maps' main activity resumes and nothing is built yet, this shows
+ * a full-screen in-app browser on the Pokémon X/Y models at The Models Resource. The user opens their
+ * favourite Pokémon (or taps "Ditto") and taps the page's download button (passing the site's bot check
+ * themselves if it shows one); the download is caught with the browser's own cookies and user agent, then
+ * handed to DittoBuilder, and the result is saved in Maps' private storage. "Not now" skips setup until Maps
+ * is started again. {@link #change} reopens the picker later to swap the Pokémon.
  */
 @SuppressWarnings("unused")
 public final class DittoSetup {
@@ -62,7 +63,9 @@ public final class DittoSetup {
     }
 
     private static final String TAG = CustomNavatar.TAG;
-    static final String PAGE = "https://models.spriters-resource.com/3ds/pokemonxy/asset/296368/";
+    /** The X/Y model list (pick any Pokémon) and Ditto's own page. */
+    static final String PAGE = "https://models.spriters-resource.com/3ds/pokemonxy/";
+    static final String DITTO_PAGE = "https://models.spriters-resource.com/3ds/pokemonxy/asset/296368/";
 
     private static boolean shownThisProcess;
     private static Dialog dialog;
@@ -75,13 +78,53 @@ public final class DittoSetup {
     /** Start of the main activity's onResume(). */
     public static void onResume(Activity activity) {
         try {
-            if (shownThisProcess || dialog != null || CustomNavatar.ready()) return;
-            if (CustomNavatar.built(CustomNavatar.target(activity))) return;
+            if (shownThisProcess || dialog != null) return;
             if (CustomNavatar.rebuildFromCache(activity)) return; // builder updated: rebuild quietly
+            if (CustomNavatar.ready()) return;
             shownThisProcess = true;
             new Handler(Looper.getMainLooper()).postDelayed(() -> show(activity), 1500);
         } catch (Throwable t) {
             Log.w(TAG, "Ditto setup failed", t);
+        }
+    }
+
+    /** Manage the navigation Pokémon: add one (up to {@link CustomNavatar#MAX}) or remove one. */
+    public static void change(Activity activity) {
+        try {
+            if (dialog != null || activity.isFinishing()) return;
+            java.util.List<String> slugs = CustomNavatar.slugs();
+            java.util.List<String> labels = new java.util.ArrayList<>();
+            java.util.List<Runnable> runs = new java.util.ArrayList<>();
+            if (slugs.size() < CustomNavatar.MAX) {
+                labels.add("Add a Pokémon (" + slugs.size() + " of " + CustomNavatar.MAX + ")");
+                runs.add(() -> show(activity));
+            }
+            for (String slug : slugs) {
+                String name = CustomNavatar.identity(slug)[0];
+                labels.add("Remove " + name);
+                runs.add(() -> remove(activity, slug, name));
+            }
+            new android.app.AlertDialog.Builder(activity)
+                .setTitle("Navigation Pokémon")
+                .setItems(labels.toArray(new String[0]), (d, i) -> runs.get(i).run())
+                .setNegativeButton("Cancel", null)
+                .show();
+        } catch (Throwable t) {
+            Log.w(TAG, "Pokémon manager failed", t);
+        }
+    }
+
+    private static void remove(Activity activity, String slug, String name) {
+        try {
+            CustomNavatar.remove(activity.getApplicationContext(), slug);
+            new android.app.AlertDialog.Builder(activity)
+                .setTitle(name + " removed")
+                .setMessage("Maps reads its vehicle list when it starts, so restart Maps to update it.")
+                .setPositiveButton("Restart Maps", (d, w) -> restart(activity))
+                .setNegativeButton("Later", null)
+                .show();
+        } catch (Throwable t) {
+            Log.w(TAG, "remove failed", t);
         }
     }
 
@@ -108,14 +151,16 @@ public final class DittoSetup {
         header.setOrientation(LinearLayout.VERTICAL);
         header.setPadding(dp(c, 20), dp(c, 16), dp(c, 20), dp(c, 12));
         TextView title = new TextView(c);
-        title.setText("Set up your Ditto navigation vehicle");
+        title.setText("Pick your navigation Pokémon");
         title.setTextColor(fg);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView body = new TextView(c);
-        body.setText("Maps builds Ditto from the Pokémon X/Y model at The Models Resource. Tap the download "
-            + "button on the page below (pass the site's check if one appears). It's downloaded once, turned "
-            + "into an animated vehicle, and kept in Maps.");
+        int have = CustomNavatar.slugs().size();
+        body.setText("Open a Pokémon from Pokémon X/Y below (or tap Ditto), then tap the page's download "
+            + "button (pass the site's check if one appears). It's downloaded once, turned into an animated "
+            + "vehicle, and kept in Maps. You can keep " + CustomNavatar.MAX + " at once"
+            + (have > 0 ? " (you have " + have + ")." : "."));
         body.setTextColor(sub);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         body.setPadding(0, dp(c, 6), 0, 0);
@@ -146,6 +191,9 @@ public final class DittoSetup {
         bar.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
         Button close = new Button(c, null, android.R.attr.borderlessButtonStyle);
         close.setText("Not now");
+        Button ditto = new Button(c, null, android.R.attr.borderlessButtonStyle);
+        ditto.setText("Ditto");
+        bar.addView(ditto);
         bar.addView(close);
 
         root.addView(header);
@@ -172,18 +220,22 @@ public final class DittoSetup {
             web.setVisibility(View.INVISIBLE);
             status.setVisibility(View.VISIBLE);
             spinner.setVisibility(View.VISIBLE);
-            statusText.setText("Downloading Ditto…");
+            statusText.setText("Downloading…");
             close.setEnabled(false);
+            ditto.setEnabled(false);
             String referer = web.getUrl();
             new Thread(() -> {
                 try {
                     byte[] zip = download(url, ua != null ? ua : userAgent, referer);
-                    main.post(() -> statusText.setText("Building Ditto's animations…"));
+                    main.post(() -> statusText.setText("Building the animations…"));
                     String summary = CustomNavatar.install(c.getApplicationContext(), zip);
                     main.post(() -> {
                         spinner.setVisibility(View.GONE);
-                        statusText.setText("Ditto is ready!\n\nMaps will restart to add him to the vehicles. "
-                            + "Then, while navigating, tap the arrow and pick Ditto.");
+                        String name = CustomNavatar.identity()[0];
+                        statusText.setText(name + " is ready! (" + CustomNavatar.slugs().size() + " of "
+                            + CustomNavatar.MAX + ")\n\nMaps will restart to add it to the vehicles. "
+                            + "Then, while navigating, tap the arrow and pick " + name + ".");
+                        ditto.setVisibility(View.GONE);
                         close.setText("Restart Maps");
                         close.setEnabled(true);
                         close.setOnClickListener(v -> restart(c));
@@ -195,6 +247,7 @@ public final class DittoSetup {
                         spinner.setVisibility(View.GONE);
                         statusText.setText("That didn't work: " + t.getMessage() + "\n\nTap the download button again.");
                         web.setVisibility(View.VISIBLE);
+                        ditto.setEnabled(true);
                         main.postDelayed(() -> {
                             if (!busy[0]) status.setVisibility(View.GONE);
                         }, 4000);
@@ -205,6 +258,7 @@ public final class DittoSetup {
         });
 
         close.setOnClickListener(v -> d.dismiss());
+        ditto.setOnClickListener(v -> web.loadUrl(DITTO_PAGE));
         d.setOnDismissListener(x -> {
             dialog = null;
             try {

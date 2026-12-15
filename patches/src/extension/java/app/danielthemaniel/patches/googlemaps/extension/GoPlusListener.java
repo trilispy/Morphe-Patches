@@ -11,14 +11,20 @@ import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reads Pokémon GO's auto-catcher notification, the way PoGo+LE does (Mygod/pogoplusle, Apache-2.0,
  * GameNotificationService): the game rewrites one notification, on the channel named after its package,
  * after every event. Its text is matched against the game's own strings, loaded by name from the game
  * in every language it ships, so any game or phone language works.
+ *
+ * Both the Google Play and the Samsung Galaxy Store builds are watched at the same time; each feeds its own
+ * {@link GoPlusStats.Session}.
  */
 @SuppressWarnings("unused")
 public final class GoPlusListener extends NotificationListenerService {
@@ -32,8 +38,11 @@ public final class GoPlusListener extends NotificationListenerService {
             catchProblems = new HashSet<>(), spinProblems = new HashSet<>();
     }
 
-    private Strings strings;
-    private String stringsKey;
+    /** Per game package: its strings, and the key they were loaded for. */
+    private final Map<String, Strings> strings = new HashMap<>();
+    private final Map<String, String> stringsKeys = new HashMap<>();
+    /** The buttons on each game's latest auto-catcher notification, for the overlay's menu. */
+    static final Map<String, Notification.Action[]> actions = new ConcurrentHashMap<>();
     static volatile boolean bound;
 
     static boolean isGame(String pkg) {
@@ -51,11 +60,18 @@ public final class GoPlusListener extends NotificationListenerService {
         bound = true;
         Log.i(TAG, "listening for Pokémon GO's auto-catcher notification");
         try {
-            boolean present = false;
+            Set<String> present = new HashSet<>();
             StatusBarNotification[] active = getActiveNotifications();
-            if (active != null) for (StatusBarNotification sbn : active) if (interested(sbn)) present = true;
-            if (present) GoPlusStats.connect(); // already running when Maps started listening
-            else GoPlusStats.disconnect();
+            if (active != null) for (StatusBarNotification sbn : active) {
+                if (interested(sbn)) {
+                    present.add(sbn.getPackageName());
+                    remember(sbn);
+                }
+            }
+            for (GoPlusStats.Session s : GoPlusStats.ALL) {
+                if (present.contains(s.pkg)) s.connect(); // already running when Maps started listening
+                else s.disconnect();
+            }
         } catch (Throwable t) {
             Log.w(TAG, "active notifications", t);
         }
@@ -69,29 +85,32 @@ public final class GoPlusListener extends NotificationListenerService {
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (!interested(sbn)) return;
+        GoPlusStats.Session session = GoPlusStats.of(sbn.getPackageName());
+        if (session == null) return;
         try {
+            remember(sbn);
             CharSequence raw = sbn.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT);
             String text = raw == null ? "" : raw.toString();
-            Log.i(TAG, "auto-catcher: \"" + text + "\"");
+            Log.i(TAG, session.label + " auto-catcher: \"" + text + "\"");
             if (text.isEmpty()) {
-                GoPlusStats.connect();
+                session.connect();
                 return;
             }
             Strings s = strings(sbn.getPackageName());
             if (s == null) return;
             if (s.disconnecting.contains(text)) {
-                GoPlusStats.disconnect();
+                session.disconnect();
                 return;
             }
-            GoPlusStats.connect();
+            session.connect();
             // Before Android 12, the game reposts old events outside its foreground notification.
             if (Build.VERSION.SDK_INT < 31
                 && (sbn.getNotification().flags & Notification.FLAG_FOREGROUND_SERVICE) == 0) return;
-            if (s.captured.contains(text)) GoPlusStats.caught();
-            else if (s.escaped.contains(text)) GoPlusStats.fled();
-            else if (s.catchProblems.contains(text)) GoPlusStats.warn(GoPlusStats.CATCHES);
-            else if (s.spinProblems.contains(text)) GoPlusStats.warn(GoPlusStats.SPINS);
-            else if (s.retrievedAnItem.contains(text)) GoPlusStats.spun();
+            if (s.captured.contains(text)) session.caught();
+            else if (s.escaped.contains(text)) session.fled();
+            else if (s.catchProblems.contains(text)) session.warn(GoPlusStats.CATCHES);
+            else if (s.spinProblems.contains(text)) session.warn(GoPlusStats.SPINS);
+            else if (s.retrievedAnItem.contains(text)) session.spun();
             else {
                 for (String template : s.retrievedItems) {
                     int at = template.indexOf("%s");
@@ -100,8 +119,8 @@ public final class GoPlusListener extends NotificationListenerService {
                     if (text.length() <= head.length() + tail.length() || !text.startsWith(head) || !text.endsWith(tail)) continue;
                     try {
                         long items = Long.parseLong(text.substring(head.length(), text.length() - tail.length()).trim());
-                        if (items > 0) GoPlusStats.spun();
-                        else GoPlusStats.warn(GoPlusStats.SPINS); // 0 items: the spin failed
+                        if (items > 0) session.spun();
+                        else session.warn(GoPlusStats.SPINS); // 0 items: the spin failed
                     } catch (NumberFormatException ignored) {
                     }
                     return;
@@ -114,7 +133,25 @@ public final class GoPlusListener extends NotificationListenerService {
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
-        if (interested(sbn)) GoPlusStats.disconnect();
+        if (!interested(sbn)) return;
+        actions.remove(sbn.getPackageName());
+        GoPlusStats.Session session = GoPlusStats.of(sbn.getPackageName());
+        if (session != null) session.disconnect();
+    }
+
+    /** Keeps the notification's buttons (if the game gives it any) and logs their names once. */
+    private static void remember(StatusBarNotification sbn) {
+        Notification.Action[] a = sbn.getNotification().actions;
+        String pkg = sbn.getPackageName();
+        if (a == null || a.length == 0) {
+            actions.remove(pkg);
+            return;
+        }
+        if (actions.put(pkg, a) == null) {
+            StringBuilder names = new StringBuilder();
+            for (Notification.Action x : a) names.append('"').append(x.title).append("\" ");
+            Log.i(TAG, pkg + " notification buttons: " + names);
+        }
     }
 
     /** The game's strings, cached until the game updates. */
@@ -123,10 +160,11 @@ public final class GoPlusListener extends NotificationListenerService {
             @SuppressWarnings("deprecation")
             PackageInfo info = getPackageManager().getPackageInfo(pkg, 0);
             String key = pkg + "/" + info.lastUpdateTime + "/" + getResources().getConfiguration().getLocales();
-            if (key.equals(stringsKey)) return strings;
+            Strings cached = strings.get(pkg);
+            if (cached != null && key.equals(stringsKeys.get(pkg))) return cached;
             Strings s = load(createPackageContext(pkg, 0), pkg);
-            strings = s;
-            stringsKey = key;
+            strings.put(pkg, s);
+            stringsKeys.put(pkg, key);
             return s;
         } catch (Throwable t) {
             Log.w(TAG, "game strings", t);

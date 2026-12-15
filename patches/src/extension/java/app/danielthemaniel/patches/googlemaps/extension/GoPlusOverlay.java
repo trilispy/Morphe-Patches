@@ -2,6 +2,7 @@ package app.danielthemaniel.patches.googlemaps.extension;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -28,12 +29,17 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
- * The auto-catcher box: a small card like Maps' speedometer with a connection dot and three counts
- * (catches, spins, runaways), each with a drawn icon. On the phone it sits over the map in the bottom
- * left (drag to move; tap to open Pokémon GO, or to hide a disconnected session); on Android Auto it is
- * added to Maps' own car screen by the native navigation renderer.
+ * The auto-catcher boxes: small cards like Maps' speedometer with a connection dot and three counts
+ * (catches, spins, runaways), each with a drawn icon. There is one box per Pokémon GO build (Google Play
+ * "G", Samsung Galaxy Store "S"), and both can show at once. On the phone they sit over the map in the
+ * bottom left (drag to move; tap to open that game, or to hide a disconnected session; long-press for a
+ * menu); on Android Auto they are added side by side to Maps' own car screen by the native navigation renderer.
  */
 @SuppressWarnings("unused")
 public final class GoPlusOverlay {
@@ -42,9 +48,25 @@ public final class GoPlusOverlay {
     private static final String TAG = "GoPlus";
     private static final String PREFS = "dtm_goplus_ui";
     private static final Handler main = new Handler(Looper.getMainLooper());
-    private static WeakReference<Box> phoneBox = new WeakReference<>(null);
-    private static WeakReference<Box> carBox = new WeakReference<>(null);
+    private static final Map<String, WeakReference<Box>> phoneBoxes = new HashMap<>();
+    private static final Map<String, WeakReference<Box>> carBoxes = new HashMap<>();
+    /** Where Maps' car screen is unobscured, the last time the car renderer told us. */
+    private static Rect carViewport;
     private static boolean askedThisProcess;
+
+    private static Box box(Map<String, WeakReference<Box>> boxes, String tag) {
+        WeakReference<Box> ref = boxes.get(tag);
+        return ref == null ? null : ref.get();
+    }
+
+    private static void detach(Box box) {
+        if (box != null && box.getParent() instanceof ViewGroup) ((ViewGroup) box.getParent()).removeView(box);
+    }
+
+    private static boolean anyVisible() {
+        for (GoPlusStats.Session s : GoPlusStats.ALL) if (s.visible()) return true;
+        return false;
+    }
 
     // ---- phone -------------------------------------------------------------------------------
 
@@ -53,24 +75,28 @@ public final class GoPlusOverlay {
         try {
             if (!(activity.getWindow().getDecorView() instanceof FrameLayout)) return;
             FrameLayout decor = (FrameLayout) activity.getWindow().getDecorView();
-            Box box = phoneBox.get();
-            if (box == null || box.getParent() != decor) {
-                if (box != null && box.getParent() instanceof ViewGroup) ((ViewGroup) box.getParent()).removeView(box);
-                box = new Box(activity, false);
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
-                int h = activity.getResources().getDisplayMetrics().heightPixels;
-                lp.leftMargin = box.dp(12);
-                lp.bottomMargin = (int) (h * 0.30f); // above the speedometer and the bottom bar
-                decor.addView(box, lp);
-                box.restorePosition();
-                phoneBox = new WeakReference<>(box);
+            int h = activity.getResources().getDisplayMetrics().heightPixels;
+            for (int i = 0; i < GoPlusStats.ALL.length; i++) {
+                GoPlusStats.Session s = GoPlusStats.ALL[i];
+                Box box = box(phoneBoxes, s.tag);
+                if (box == null || box.getParent() != decor) {
+                    detach(box);
+                    box = new Box(activity, false, s);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+                    lp.leftMargin = box.dp(12);
+                    lp.bottomMargin = (int) (h * 0.30f); // above the speedometer and the bottom bar
+                    decor.addView(box, lp);
+                    box.restorePosition();
+                    phoneBoxes.put(s.tag, new WeakReference<>(box));
+                }
+                box.refresh();
             }
-            box.refresh();
             boolean granted = granted(activity);
             if (granted && !GoPlusListener.bound) NotificationListenerService.requestRebind(component(activity));
             Log.i(TAG, "Maps resumed: game installed=" + gameInstalled(activity) + ", notification access=" + granted
-                + ", listening=" + GoPlusListener.bound + ", session shown=" + GoPlusStats.visible());
+                + ", listening=" + GoPlusListener.bound + ", google shown=" + GoPlusStats.GOOGLE.visible()
+                + ", samsung shown=" + GoPlusStats.SAMSUNG.visible());
             if (!askedThisProcess && !granted) {
                 askedThisProcess = true;
                 main.postDelayed(() -> askForAccess(activity, 0), 4000);
@@ -131,7 +157,8 @@ public final class GoPlusOverlay {
             new AlertDialog.Builder(a)
                 .setTitle("Pokémon GO auto-catcher stats")
                 .setMessage("Maps can show your auto-catcher's catches, spins and runaways while you navigate, "
-                    + "on the phone and on Android Auto. It reads Pokémon GO's auto-catcher notification, so it "
+                    + "on the phone and on Android Auto, for the Google Play and the Samsung version of the game. "
+                    + "It reads Pokémon GO's auto-catcher notification, so it "
                     + "needs notification access.\n\nIf Android says the setting is restricted, open Maps' App "
                     + "info, tap ⋮ and allow restricted settings first.")
                 .setPositiveButton("Open settings", (d, w) -> openSettings(a))
@@ -168,32 +195,61 @@ public final class GoPlusOverlay {
      */
     public static void carSurface(ViewGroup root, Rect viewport) {
         try {
-            Box box = carBox.get();
             if (root != null && (viewport == null || viewport.isEmpty())) {
                 // The host hasn't said what it covers yet: use the whole car screen.
                 viewport = new Rect(0, 0, root.getWidth(), root.getHeight());
             }
             if (root == null || !(root instanceof FrameLayout) || viewport.isEmpty()) {
-                if (box != null && box.getParent() instanceof ViewGroup) ((ViewGroup) box.getParent()).removeView(box);
-                carBox = new WeakReference<>(null);
+                for (GoPlusStats.Session s : GoPlusStats.ALL) detach(box(carBoxes, s.tag));
+                carBoxes.clear();
+                carViewport = null;
                 return;
             }
-            if (box == null || box.getParent() != root) {
-                if (box != null && box.getParent() instanceof ViewGroup) ((ViewGroup) box.getParent()).removeView(box);
-                box = new Box(root.getContext(), true);
-                root.addView(box, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
-                carBox = new WeakReference<>(box);
+            carViewport = new Rect(viewport);
+            for (GoPlusStats.Session s : GoPlusStats.ALL) {
+                Box box = box(carBoxes, s.tag);
+                if (box == null || box.getParent() != root) {
+                    detach(box);
+                    box = new Box(root.getContext(), true, s);
+                    root.addView(box, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+                    carBoxes.put(s.tag, new WeakReference<>(box));
+                }
             }
-            // Left edge of the visible map, a little below the middle: clear of the speedometer in the
-            // bottom corner and the turn card at the top.
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) box.getLayoutParams();
-            lp.leftMargin = viewport.left + box.dp(10);
-            lp.topMargin = viewport.top + (int) (viewport.height() * 0.42f);
-            box.setLayoutParams(lp);
-            box.refresh();
+            placeCar();
+            for (GoPlusStats.Session s : GoPlusStats.ALL) {
+                Box box = box(carBoxes, s.tag);
+                if (box != null) box.refresh();
+            }
         } catch (Throwable t) {
             Log.w(TAG, "car box", t);
+        }
+    }
+
+    /**
+     * Left edge of the visible map, a little below the middle: clear of the speedometer in the bottom
+     * corner and the turn card at the top. The boxes sit side by side, in order, skipping hidden ones.
+     */
+    private static void placeCar() {
+        try {
+            Rect vp = carViewport;
+            if (vp == null) return;
+            int used = 0;
+            for (GoPlusStats.Session s : GoPlusStats.ALL) {
+                Box box = box(carBoxes, s.tag);
+                if (box == null) continue;
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) box.getLayoutParams();
+                int x = vp.left + box.dp(10) + used;
+                int y = vp.top + (int) (vp.height() * 0.42f);
+                if (lp.leftMargin != x || lp.topMargin != y) {
+                    lp.leftMargin = x;
+                    lp.topMargin = y;
+                    box.setLayoutParams(lp);
+                }
+                if (box.getVisibility() == View.VISIBLE) used += box.getMeasuredWidth() + box.dp(8);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "car layout", t);
         }
     }
 
@@ -201,6 +257,8 @@ public final class GoPlusOverlay {
 
     static final class Box extends View {
         private final boolean car;
+        private final GoPlusStats.Session session;
+        private final Paint badge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -209,11 +267,24 @@ public final class GoPlusOverlay {
         private final Runnable refresher = this::refresh;
         private final int slop;
         private float downX, downY, startTx, startTy;
-        private boolean dragging;
+        private boolean dragging, longPressed;
+        /** The box has never been dragged: it rides above the first box only while that one is showing. */
+        private boolean autoSlot;
+        private final Runnable longPress = () -> {
+            if (!dragging) {
+                longPressed = true;
+                menu();
+            }
+        };
 
-        Box(Context c, boolean car) {
+        Box(Context c, boolean car, GoPlusStats.Session session) {
             super(c);
             this.car = car;
+            this.session = session;
+            badge.setTextAlign(Paint.Align.CENTER);
+            badge.setTypeface(Typeface.create(Typeface.DEFAULT, 800, false));
+            badge.setTextSize(sp(car ? 10 : 9));
+            badge.setColor(0xFF9AA0A6);
             stroke.setStyle(Paint.Style.STROKE);
             text.setTypeface(Typeface.create(Typeface.DEFAULT, 800, false)); // extra bold
             text.setTextSize(sp(car ? 20 : 17));
@@ -247,19 +318,28 @@ public final class GoPlusOverlay {
         protected void onDetachedFromWindow() {
             GoPlusStats.unwatch(refresher);
             removeCallbacks(refresher);
+            removeCallbacks(longPress);
             super.onDetachedFromWindow();
         }
 
         void refresh() {
-            boolean show = GoPlusStats.visible();
+            boolean show = session.visible();
             setVisibility(show ? VISIBLE : GONE);
+            if (autoSlot) setTranslationY(GoPlusStats.GOOGLE.visible() ? -dp(104) : 0);
             if (show) {
                 requestLayout();
                 invalidate();
                 removeCallbacks(refresher);
                 // Re-check when a disconnected session's box is due to hide.
-                if (!GoPlusStats.connected) postDelayed(refresher, 60_000);
+                if (!session.connected) postDelayed(refresher, 60_000);
             }
+            if (car) post(GoPlusOverlay::placeCar); // the boxes share the row: re-space them
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (car) post(GoPlusOverlay::placeCar);
         }
 
         private float icon() { return dp(car ? 21 : 18); }
@@ -268,7 +348,7 @@ public final class GoPlusOverlay {
 
         @Override
         protected void onMeasure(int w, int h) {
-            String widest = String.valueOf(Math.max(GoPlusStats.caught, Math.max(GoPlusStats.spins, GoPlusStats.fled)));
+            String widest = String.valueOf(Math.max(session.caught, Math.max(session.spins, session.fled)));
             if (widest.length() < 2) widest = "00";
             float width = pad() * 2 + dp(4) + icon() + dp(7) + text.measureText(widest) + dp(10); // room for the dot
             float height = pad() * 2 + row() * 3;
@@ -286,11 +366,11 @@ public final class GoPlusOverlay {
             c.drawRoundRect(r, radius, radius, fill);
 
             // Connection dot, top right.
-            fill.setColor(GoPlusStats.connected ? 0xFF34A853 : 0xFF9AA0A6);
+            fill.setColor(session.connected ? 0xFF34A853 : 0xFF9AA0A6);
             float dot = dp(car ? 3.5f : 3f);
             c.drawCircle(getWidth() - dp(7), dp(7), dot, fill);
 
-            long[] counts = {GoPlusStats.caught, GoPlusStats.spins, GoPlusStats.fled};
+            long[] counts = {session.caught, session.spins, session.fled};
             float s = icon();
             boolean blinking = false;
             long now = android.os.SystemClock.uptimeMillis();
@@ -299,8 +379,8 @@ public final class GoPlusOverlay {
                 float cy = top + row() / 2f;
                 float cx = pad() + dp(4) + s / 2f;
                 // A row with a problem (bag full, out of balls, …) blinks red for a few seconds.
-                boolean warn = GoPlusStats.warning(i);
-                boolean lit = warn && ((now - GoPlusStats.warnedAt[i]) / 250) % 2 == 0;
+                boolean warn = session.warning(i);
+                boolean lit = warn && ((now - session.warnedAt[i]) / 250) % 2 == 0;
                 blinking |= warn;
                 if (lit) {
                     fill.setColor(0xFFD93025);
@@ -315,6 +395,8 @@ public final class GoPlusOverlay {
                 Paint.FontMetrics fm = text.getFontMetrics();
                 c.drawText(String.valueOf(counts[i]), cx + s / 2f + dp(7), cy - (fm.ascent + fm.descent) / 2f, text);
             }
+            // Which game this is: G = Google Play, S = Samsung Galaxy Store.
+            c.drawText(session.letter, getWidth() - dp(7), getHeight() - dp(6), badge);
             if (blinking) postInvalidateDelayed(125);
         }
 
@@ -394,8 +476,10 @@ public final class GoPlusOverlay {
 
         void restorePosition() {
             SharedPreferences p = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            setTranslationX(p.getFloat("tx", 0));
-            setTranslationY(p.getFloat("ty", 0));
+            // The Google box keeps the original "tx"/"ty" keys, so a position saved before this carries over.
+            setTranslationX(p.getFloat("tx" + session.posKey, 0));
+            setTranslationY(p.getFloat("ty" + session.posKey, 0));
+            autoSlot = session != GoPlusStats.GOOGLE && !p.contains("ty" + session.posKey);
         }
 
         @Override
@@ -408,44 +492,95 @@ public final class GoPlusOverlay {
                     startTx = getTranslationX();
                     startTy = getTranslationY();
                     dragging = false;
+                    longPressed = false;
+                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
                     if (!dragging && Math.hypot(dx, dy) > slop) dragging = true;
                     if (dragging) {
+                        removeCallbacks(longPress);
                         setTranslationX(startTx + dx);
                         setTranslationY(startTy + dy);
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
-                    if (dragging) {
+                    removeCallbacks(longPress);
+                    if (longPressed) {
+                        // The menu is already up.
+                    } else if (dragging) {
+                        autoSlot = false; // placed by hand from now on
                         getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                            .putFloat("tx", getTranslationX()).putFloat("ty", getTranslationY()).apply();
+                            .putFloat("tx" + session.posKey, getTranslationX())
+                            .putFloat("ty" + session.posKey, getTranslationY()).apply();
                     } else {
                         tap();
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
+                    removeCallbacks(longPress);
                     return true;
             }
             return super.onTouchEvent(e);
         }
 
         private void tap() {
-            if (!GoPlusStats.connected) {
-                GoPlusStats.dismiss();
+            if (!session.connected) {
+                session.dismiss();
                 return;
             }
-            for (String p : GoPlusListener.PACKAGES) {
-                Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(p);
-                if (launch != null) {
-                    try {
-                        getContext().startActivity(launch);
-                    } catch (Throwable ignored) {
-                    }
-                    return;
-                }
+            openGame();
+        }
+
+        private void openGame() {
+            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(session.pkg);
+            if (launch == null) return;
+            try {
+                getContext().startActivity(launch);
+            } catch (Throwable ignored) {
             }
+        }
+
+        /**
+         * Long-press menu. Maps cannot connect or disconnect the Go Plus itself (the game owns that Bluetooth
+         * link), so this opens the game, offers any buttons the game put on its notification, and jumps to
+         * Bluetooth settings.
+         */
+        private void menu() {
+            if (!(getContext() instanceof Activity)) return;
+            Activity a = (Activity) getContext();
+            if (a.isFinishing() || a.isDestroyed()) return;
+            List<String> labels = new ArrayList<>();
+            List<Runnable> runs = new ArrayList<>();
+            labels.add("Open Pokémon GO (" + session.label + ")");
+            runs.add(this::openGame);
+            Notification.Action[] buttons = GoPlusListener.actions.get(session.pkg);
+            if (buttons != null) for (Notification.Action button : buttons) {
+                if (button.title == null || button.actionIntent == null) continue;
+                labels.add(button.title.toString());
+                runs.add(() -> {
+                    try {
+                        button.actionIntent.send();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "notification button", t);
+                    }
+                });
+            }
+            labels.add("Bluetooth settings");
+            runs.add(() -> {
+                try {
+                    a.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+                } catch (Throwable ignored) {
+                }
+            });
+            labels.add("Navigation Pokémon…");
+            runs.add(() -> DittoSetup.change(a));
+            labels.add("Hide this box");
+            runs.add(session::dismiss);
+            new AlertDialog.Builder(a)
+                .setTitle(session.label + " auto-catcher" + (session.connected ? " (connected)" : " (disconnected)"))
+                .setItems(labels.toArray(new String[0]), (d, i) -> runs.get(i).run())
+                .show();
         }
     }
 }

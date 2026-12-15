@@ -27,9 +27,12 @@ import java.util.zip.ZipInputStream;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
- * Builds the animated Ditto navigation vehicle from the Pokémon X/Y Ditto model archive
- * (The Models Resource asset 296368: Ditto/pm0132_00.dae + Ditto/Textures/pm0132_00_*.png), so no Nintendo
- * asset has to ship with the patches.
+ * Builds the animated navigation vehicle from a Pokémon X/Y model archive from The Models Resource, so no
+ * Nintendo asset has to ship with the patches. Ditto (asset 296368: Ditto/pm0132_00.dae +
+ * Ditto/Textures/pm0132_00_*.png) is the original target and still gets his purple recolour; any other X/Y
+ * Pokémon is built the same way, with its own textures (one atlas cell per material) and no recolour. The
+ * clips are procedural and move the bones they find by name (Waist, Spine, HeadA…); a rig without one of
+ * them simply doesn't move that part, and the first bone under the root stands in for the Waist.
  *
  * Output (into a folder, the same layout as "Custom navigation vehicle" bundles):
  *   model.glb, texture.png, texture_dark.png, frames/frames.properties, frames/&lt;clip&gt;/&lt;i&gt;.glb
@@ -62,27 +65,44 @@ public final class DittoBuilder {
 
     /** Reads the X/Y archive and writes the vehicle folder. Returns a short summary. */
     public static String build(InputStream archive, File out, Images images) throws Exception {
-        Map<String, byte[]> files = new HashMap<>();
+        Map<String, byte[]> daes = new LinkedHashMap<>(), pngs = new HashMap<>();
+        Map<String, String> folders = new HashMap<>();
         try (ZipInputStream zip = new ZipInputStream(archive)) {
             ZipEntry e;
             while ((e = zip.getNextEntry()) != null) {
                 if (e.isDirectory()) continue;
                 String name = e.getName().replace('\\', '/');
-                String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
-                if (base.equals("pm0132_00.dae") || (name.toLowerCase(Locale.ROOT).contains("textures/")
-                    && (base.equals("pm0132_00_body1.png") || base.equals("pm0132_00_eye1.png")
-                    || base.equals("pm0132_00_mouth1.png")))) {
-                    files.put(base, readAll(zip));
+                String lower = name.toLowerCase(Locale.ROOT);
+                String base = lower.substring(lower.lastIndexOf('/') + 1);
+                if (base.endsWith(".dae")) {
+                    daes.put(base, readAll(zip));
+                    String[] parts = name.split("/");
+                    folders.put(base, parts.length > 1 ? parts[0] : "");
+                } else if (base.endsWith(".png") && lower.contains("textures/")) {
+                    pngs.put(base, readAll(zip));
                 }
             }
         }
-        for (String need : new String[]{"pm0132_00.dae", "pm0132_00_body1.png", "pm0132_00_eye1.png", "pm0132_00_mouth1.png"}) {
-            if (!files.containsKey(need)) throw new IOException("archive has no " + need);
+        if (daes.isEmpty()) throw new IOException("archive has no .dae model");
+        // The base form (pmNNNN_00) if there are several; else the first model.
+        String daeName = null;
+        for (String n : daes.keySet()) {
+            if (n.matches("pm\\d+_00\\.dae")) {
+                daeName = n;
+                break;
+            }
         }
+        if (daeName == null) daeName = daes.keySet().iterator().next();
+        String stem = daeName.substring(0, daeName.length() - 4);
+        boolean ditto = stem.equals("pm0132_00");
+        String display = folders.get(daeName);
+        if (display == null || display.trim().isEmpty() || display.equalsIgnoreCase("textures")) {
+            display = ditto ? "Ditto" : "Pokémon";
+        }
+        display = display.trim().replace('\n', ' ');
 
-        Model model = parse(files.get("pm0132_00.dae"));
-        byte[] atlas = atlas(images, files.get("pm0132_00_body1.png"), files.get("pm0132_00_eye1.png"),
-            files.get("pm0132_00_mouth1.png"));
+        Model model = parse(daes.get(daeName), ditto);
+        byte[] atlas = atlas(images, model.materials, stem, pngs, ditto);
         byte[] tiny = tinyTexture(images, atlas);
 
         if (!out.isDirectory() && !out.mkdirs()) throw new IOException("mkdirs " + out);
@@ -93,6 +113,8 @@ public final class DittoBuilder {
         // Picker icons, like Google's (156 / 312 / 468 px, 3/4 front view, transparent background).
         int[] atlasSize = new int[2];
         int[] atlasPx = images.decode(atlas, atlasSize);
+        write(new File(out, "name.txt"), (display + "\n" + (ditto ? "#B48CDC" : averageColour(atlasPx, atlasSize[0], model.materials.size())) + "\n")
+            .getBytes(StandardCharsets.UTF_8));
         double[][] rest = model.pose(null, 0);
         String[] iconNames = {"icon.png", "icon@2x.png", "icon@3x.png"};
         int[] iconSizes = {156, 312, 468};
@@ -119,7 +141,24 @@ public final class DittoBuilder {
             total += frames.size();
         }
         write(new File(framesDir, "frames.properties"), props.toString().getBytes(StandardCharsets.UTF_8));
-        return total + " frames, " + model.vertexCount() + " vertices";
+        return display + ": " + total + " frames, " + model.vertexCount() + " vertices";
+    }
+
+    /** Picker swatch colour: the average of the first (body) atlas cell, as #RRGGBB. */
+    private static String averageColour(int[] px, int size, int materials) {
+        int cell = size / (materials <= 4 ? 2 : 4);
+        long r = 0, g = 0, b = 0, n = 0;
+        for (int y = 0; y < cell; y++) {
+            for (int x = 0; x < cell; x++) {
+                int c = px[y * size + x];
+                r += (c >> 16) & 0xff;
+                g += (c >> 8) & 0xff;
+                b += c & 0xff;
+                n++;
+            }
+        }
+        if (n == 0) return "#B48CDC";
+        return String.format(Locale.ROOT, "#%02X%02X%02X", r / n, g / n, b / n);
     }
 
     // ---------------------------------------------------------------- COLLADA
@@ -137,6 +176,8 @@ public final class DittoBuilder {
         double[][] head;   // joint rest position, DAE world
         double scale;      // normalisation
         double zMin;
+        List<String> materials; // atlas cells, in order: row by row, from the top left
+        int hips = -1;     // the joint that takes the clips' "Waist" channels
 
         int vertexCount() {
             return pos.length / 3;
@@ -161,7 +202,7 @@ public final class DittoBuilder {
                     if (world[j] != null) continue;
                     int p = parent[j];
                     if (p >= 0 && world[p] == null) continue;
-                    Channels c = keys.get(names[j]);
+                    Channels c = keys.get(j == hips ? "Waist" : names[j]);
                     double[] basis = c == null ? identity() : c.basis(unit);
                     double[] local = p >= 0 ? mul(restInv[p], rest[j]) : rest[j];
                     world[j] = p >= 0 ? mul(mul(world[p], local), basis) : mul(local, basis);
@@ -202,7 +243,7 @@ public final class DittoBuilder {
         }
     }
 
-    private static Model parse(byte[] dae) throws Exception {
+    private static Model parse(byte[] dae, boolean ditto) throws Exception {
         DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
         f.setNamespaceAware(false);
         Document doc = f.newDocumentBuilder().parse(new ByteArrayInputStream(dae));
@@ -237,6 +278,33 @@ public final class DittoBuilder {
             Element skin = first(c, "skin");
             if (skin != null) skins.put(skin.getAttribute("source").replace("#", ""), skin);
         }
+
+        // Atlas cells: one per material (Ditto: body, eye, mouth, as always). Body first, then eye, mouth, rest.
+        List<String> materials = new ArrayList<>();
+        if (ditto) {
+            materials.add("body1");
+            materials.add("eye1");
+            materials.add("mouth1");
+        } else {
+            for (Element g : elements(doc.getDocumentElement(), "geometry")) {
+                Element mesh = first(g, "mesh");
+                if (mesh == null || skins.get(g.getAttribute("id")) == null) continue;
+                for (String primTag : new String[]{"polylist", "triangles"}) {
+                    for (Element prim : children(mesh, primTag)) {
+                        String mat = prim.getAttribute("material").toLowerCase(Locale.ROOT);
+                        if (!materials.contains(mat)) materials.add(mat);
+                    }
+                }
+            }
+            java.util.Collections.sort(materials, (a, b) -> {
+                int ra = a.startsWith("body") ? 0 : a.startsWith("eye") ? 1 : a.startsWith("mouth") ? 2 : 3;
+                int rb = b.startsWith("body") ? 0 : b.startsWith("eye") ? 1 : b.startsWith("mouth") ? 2 : 3;
+                return ra != rb ? Integer.compare(ra, rb) : a.compareTo(b);
+            });
+            if (materials.isEmpty()) throw new IOException("the model has no materials");
+            if (materials.size() > 16) throw new IOException("the model has " + materials.size() + " materials (16 at most)");
+        }
+        int grid = materials.size() <= 4 ? 2 : 4;
 
         List<double[]> pos = new ArrayList<>(), nrm = new ArrayList<>();
         List<float[]> uv = new ArrayList<>();
@@ -307,14 +375,11 @@ public final class DittoBuilder {
             for (String primTag : new String[]{"polylist", "triangles"}) {
                 for (Element prim : children(mesh, primTag)) {
                     String material = prim.getAttribute("material").toLowerCase(Locale.ROOT);
-                    double cu = 0.0, cv = 0.5; // body: top-left
-                    if (material.startsWith("eye")) {
-                        cu = 0.5;
-                        cv = 0.5;
-                    } else if (material.startsWith("mouth")) {
-                        cu = 0.0;
-                        cv = 0.0;
-                    }
+                    // Ditto keeps his fixed cells (anything but eye/mouth is body); others: the material's own cell.
+                    int cellIndex = material.startsWith("eye") ? 1 : material.startsWith("mouth") ? 2 : 0;
+                    if (!ditto) cellIndex = Math.max(0, materials.indexOf(material));
+                    double cu = (cellIndex % grid) / (double) grid;            // cell origin, Blender UV space (v up)
+                    double cv = 1.0 - ((cellIndex / grid) + 1) / (double) grid; // body: top-left
                     int stride = 0, offV = 0, offN = -1, offT = -1;
                     String srcN = null, srcT = null;
                     for (Element in : children(prim, "input")) {
@@ -393,7 +458,7 @@ public final class DittoBuilder {
                                 double fu = Math.min(Math.max(u, 0.0), 1.0);
                                 double fv = Math.min(Math.max(vv > 1.0 ? vv - Math.floor(vv) : vv, 0.0), 1.0);
                                 // Atlas cell in Blender UV space (v up), then glTF flips v.
-                                uv.add(new float[]{(float) (cu + 0.5 * fu), (float) (1.0 - (cv + 0.5 * fv))});
+                                uv.add(new float[]{(float) (cu + fu / grid), (float) (1.0 - (cv + fv / grid))});
                                 vj.add(gj);
                                 vw.add(infW[pi].clone());
                             }
@@ -439,6 +504,19 @@ public final class DittoBuilder {
         }
         m.scale = TARGET_HEIGHT / (zMax - zMin);
         m.zMin = zMin;
+        m.materials = materials;
+        // The joint the clips call "Waist": that bone if the rig has it, else the first bone under the root.
+        Integer waist = index.get("Waist");
+        if (waist != null) {
+            m.hips = waist;
+        } else {
+            for (int i = 0; i < names.length; i++) {
+                if (m.parent[i] >= 0 && m.parent[m.parent[i]] < 0) {
+                    m.hips = i;
+                    break;
+                }
+            }
+        }
         return m;
     }
 
@@ -610,24 +688,48 @@ public final class DittoBuilder {
 
     // ---------------------------------------------------------------- textures
 
-    /** Recolours pale X/Y Ditto purple (hue 0.79, stronger saturation) and packs the 512 px atlas. */
-    private static byte[] atlas(Images images, byte[] body, byte[] eye, byte[] mouth) throws IOException {
-        int size = 512, cell = 256;
+    /**
+     * Packs the 512 px atlas, one cell per material (2x2 cells of 256 px for up to four, else 4x4 of 128 px).
+     * Ditto's pale X/Y texture is recoloured purple (hue 0.79, stronger saturation); others keep their colours.
+     */
+    private static byte[] atlas(Images images, List<String> materials, String stem, Map<String, byte[]> pngs,
+                                boolean ditto) throws IOException {
+        int size = 512, grid = materials.size() <= 4 ? 2 : 4, cell = size / grid;
         int[] out = new int[size * size];
         java.util.Arrays.fill(out, 0xff000000);
-        byte[][] parts = {body, eye, mouth};
-        int[][] origin = {{0, 0}, {cell, 0}, {0, cell}};
-        for (int p = 0; p < 3; p++) {
+        int found = 0;
+        for (int p = 0; p < materials.size(); p++) {
+            byte[] png = texture(pngs, stem, materials.get(p));
+            if (png == null) continue; // this part stays black
+            found++;
+            int ox = (p % grid) * cell, oy = (p / grid) * cell;
             int[] wh = new int[2];
-            int[] px = images.decode(parts[p], wh);
+            int[] px = images.decode(png, wh);
             for (int y = 0; y < cell; y++) {
                 for (int x = 0; x < cell; x++) {
-                    int sx = x * wh[0] / cell, sy = y * wh[1] / cell; // nearest resize to 256
-                    out[(origin[p][1] + y) * size + origin[p][0] + x] = recolour(px[sy * wh[0] + sx]);
+                    int sx = x * wh[0] / cell, sy = y * wh[1] / cell; // nearest resize to a cell
+                    int v = px[sy * wh[0] + sx];
+                    out[(oy + y) * size + ox + x] = ditto ? recolour(v) : v | 0xff000000;
                 }
             }
         }
+        if (found == 0) throw new IOException("archive has no textures for " + materials);
         return images.encodePng(out, size, size);
+    }
+
+    /** A material's texture: "<model>_<material>.png", else any texture named for the material. */
+    private static byte[] texture(Map<String, byte[]> pngs, String stem, String material) {
+        String m = material.toLowerCase(Locale.ROOT);
+        byte[] exact = pngs.get(stem + "_" + m + ".png");
+        if (exact != null) return exact;
+        for (Map.Entry<String, byte[]> e : pngs.entrySet()) {
+            String base = e.getKey().substring(0, e.getKey().length() - 4);
+            String suffix = base.substring(base.lastIndexOf('_') + 1);
+            if (base.equals(m) || base.endsWith("_" + m) || (!suffix.isEmpty() && m.endsWith(suffix))) {
+                if (base.startsWith(stem) || !base.matches("pm\\d+_\\d+.*")) return e.getValue();
+            }
+        }
+        return null;
     }
 
     private static int recolour(int argb) {
