@@ -6,7 +6,7 @@ Click here to add these patches to Morphe: https://morphe.software/add-source?gi
 
 ## ❓ About / Recommendations
 
-Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Designer**. Here are some more notes about some of my patches:
+Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Designer**. Here are some more notes about some of my patches: 
 
 - ### PokeRaid
   - I recommend pairing my patches with [Nai64's patch](https://github.com/Nai64/Nai64Patches) called `Ads Free Reward (Experimental)`. The default settings work for skipping ads for daily coins or sweepstake tickets.
