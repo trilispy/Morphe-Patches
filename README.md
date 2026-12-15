@@ -50,8 +50,8 @@ Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Des
 
   - If you already have the app installed and just want to import my PokeGenie keyboard, you can manually import the [keyboard file](https://github.com/Dan1elTheMan1el/Morphe-Patches/releases/download/v1.2.0/PokemonTypesKeyboard.txt).
   - If you want to change the symbols / layout, you can! It's a keyboard designer app of course.
-  
 
+  
 
 
 ## 🩹 Patches list
@@ -201,7 +201,6 @@ Right now, this repo supports **PokeRaid**, **DeFit**, and **Custom Keyboard Des
 | [Navigation vehicle in all travel modes](#navigation-vehicle-in-all-travel-modes) | Shows the 3D vehicle you picked for driving (or your custom one) while navigating on foot, by bike, two-wheeler, taxi or transit too, instead of the plain arrow. |  |
 | [Pokémon GO auto-catcher stats](#pok-mon-go-auto-catcher-stats) | Shows your Pokémon GO auto-catcher's catches, spins and runaways in a small box like the speedometer, with a connection dot, on the phone and on Android Auto. Needs notification access, which Maps asks for on first launch. |  |
 | [Show all map icons while navigating](#show-all-map-icons-while-navigating) | Keeps place icons (restaurants, shops, gas stations) and your pins (Home, Work, saved places, Find Hub people) on the map during navigation, on the phone and in Android Auto. |  |
-
 
 
 </details>
